@@ -2,6 +2,9 @@ import math
 
 import pygame
 
+import arena
+import config
+
 PLAYER_COLORS = [
     (70, 200, 255),
     (255, 140, 70),
@@ -34,20 +37,6 @@ def draw_waiting(surf, fonts, text):
 
 # ---------------- 瞄准辅助线 ----------------
 
-def _ray_to_border(x, y, dx, dy, W, H, r):
-    ts = []
-    if dx > 1e-6:
-        ts.append((W - r - x) / dx)
-    elif dx < -1e-6:
-        ts.append((r - x) / dx)
-    if dy > 1e-6:
-        ts.append((H - r - y) / dy)
-    elif dy < -1e-6:
-        ts.append((r - y) / dy)
-    ts = [t for t in ts if t > 0]
-    return min(ts) if ts else 0.0
-
-
 def _draw_dashed_line(surf, color, p0, p1, width=2, dash=10, gap=8):
     x0, y0 = p0
     x1, y1 = p1
@@ -69,7 +58,7 @@ def _draw_dashed_line(surf, color, p0, p1, width=2, dash=10, gap=8):
         pos += dash + gap
 
 
-def _draw_aim_line(surf, ball, color):
+def _draw_aim_line(surf, ball, color, arena_desc):
     x, y, r = ball["x"], ball["y"], ball["r"]
     mx, my = ball["mouse"]
     dx, dy = mx - x, my - y
@@ -78,7 +67,7 @@ def _draw_aim_line(surf, ball, color):
         return
     ux, uy = dx / d, dy / d
     W, H = surf.get_size()
-    max_len = _ray_to_border(x, y, ux, uy, W, H, r)
+    max_len = arena.ray_distance(arena_desc, x, y, ux, uy)
     if max_len <= r + 6:
         return
 
@@ -155,40 +144,65 @@ def draw_state(surf, state, fonts, my_id=0):
     surf.fill(BG)
 
     phase = state.get("phase", "playing")
+    arena_desc = arena.make_arena(state.get("map", "rect"), W, H)
+
+    # ---- 场地底色 ----
+    if arena_desc["shape"] == "circle":
+        pygame.draw.circle(surf, (16, 19, 28),
+                           (int(arena_desc["cx"]), int(arena_desc["cy"])),
+                           int(arena_desc["r"]))
+    else:
+        pygame.draw.polygon(surf, (16, 19, 28),
+                            [(int(vx), int(vy)) for vx, vy in arena_desc["verts"]])
+
+    players = state["players"]
+    teams_on = bool(state.get("teams"))
+    my_team = players[my_id].get("team", -1) if 0 <= my_id < len(players) else -1
+
+    def _is_friendly(owner):
+        if owner == my_id:
+            return True
+        if teams_on and 0 <= owner < len(players):
+            return players[owner].get("team", -1) == my_team
+        return False
 
     # ---- 瞄准辅助线：只画自己的（敌人看不到你的，你也看不到敌人的）----
     if phase in ("ready", "playing"):
         for i, p in enumerate(state["players"]):
             if not p["alive"] or i != my_id:
                 continue
-            _draw_aim_line(surf, p, PLAYER_COLORS[i % len(PLAYER_COLORS)])
+            _draw_aim_line(surf, p, PLAYER_COLORS[i % len(PLAYER_COLORS)], arena_desc)
 
-    # ---- 投射物 ----
+    # ---- 投射物：自己/队友蓝色，敌人红色 ----
     for pr in state.get("projectiles", []):
         x, y, r = pr["x"], pr["y"], pr["r"]
-        c = tuple(pr["c"])
+        friendly = _is_friendly(pr.get("owner", -1))
+        if friendly:
+            c, inner, trail = (80, 165, 255), (210, 235, 255), (60, 140, 255)
+        else:
+            c, inner, trail = (255, 80, 80), (255, 195, 195), (255, 110, 40)
         if pr["k"] == "missile":
             vx, vy = pr.get("vx", 0.0), pr.get("vy", 0.0)
             sp = math.hypot(vx, vy)
             if sp > 1e-6:
                 tx = x - vx / sp * (r * 4)
                 ty = y - vy / sp * (r * 4)
-                pygame.draw.line(surf, (255, 110, 40),
+                pygame.draw.line(surf, trail,
                                  (int(x), int(y)), (int(tx), int(ty)), 4)
             pygame.draw.circle(surf, c, (int(x), int(y)), int(r))
-            pygame.draw.circle(surf, (255, 205, 130),
+            pygame.draw.circle(surf, inner,
                                (int(x), int(y)), max(2, int(r) - 4))
         else:
             pygame.draw.circle(surf, c, (int(x), int(y)), int(r))
-            pygame.draw.circle(surf, (255, 255, 220),
+            pygame.draw.circle(surf, inner,
                                (int(x), int(y)), max(1, int(r) - 3))
 
     # ---- 打击粒子 ----
     _draw_particles(surf, state.get("particles", []))
 
     # ---- 小球 ----
-    many = len(state["players"]) > 2
-    for i, p in enumerate(state["players"]):
+    many = len(players) > 2
+    for i, p in enumerate(players):
         if not p["alive"]:
             continue
         col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
@@ -205,8 +219,14 @@ def draw_state(surf, state, fonts, my_id=0):
             num = fonts["small"].render(str(i + 1), True, (20, 24, 34))
             surf.blit(num, num.get_rect(center=(int(x), int(y))))
 
-        # 球顶小血条（敌人只保留这一条血量信息）
+        # 球底小血条（敌人只保留这一条血量信息）
         _draw_ball_hp(surf, p, col)
+
+        # 用户名显示在球下方
+        name = p.get("name") or f"玩家{i + 1}"
+        nt = fonts["small"].render(name, True, col)
+        ny = min(H - 14, int(y + r + 14))
+        surf.blit(nt, nt.get_rect(center=(int(x), ny)))
 
         # 准备阶段：自己的球上显示是否已确认
         if phase == "ready" and i == my_id:
@@ -216,7 +236,13 @@ def draw_state(surf, state, fonts, my_id=0):
                 surf.blit(tt, tt.get_rect(center=(int(x), int(y - r - 22))))
 
     # ---- 边框 ----
-    pygame.draw.rect(surf, BORDER, (0, 0, W, H), 4)
+    if arena_desc["shape"] == "circle":
+        pygame.draw.circle(surf, BORDER,
+                           (int(arena_desc["cx"]), int(arena_desc["cy"])),
+                           int(arena_desc["r"]), 4)
+    else:
+        pygame.draw.polygon(surf, BORDER,
+                            [(int(vx), int(vy)) for vx, vy in arena_desc["verts"]], 4)
 
     # ---- 伤害飘字 ----
     _draw_popups(surf, state.get("popups", []), fonts)
@@ -244,7 +270,16 @@ def draw_state(surf, state, fonts, my_id=0):
         overlay.fill((0, 0, 0, 150))
         surf.blit(overlay, (0, 0))
         w = state["winner"]
-        text = f"玩家 {w + 1} 获胜！" if w >= 0 else "平局"
+        if w >= 0:
+            name = players[w].get("name") or f"玩家 {w + 1}"
+            if teams_on:
+                team = players[w].get("team", 0)
+                team_names = config.TEAM_NAMES
+                text = f"{team_names[team % len(team_names)]}获胜！"
+            else:
+                text = f"{name} 获胜！"
+        else:
+            text = "平局"
         t = fonts["big"].render(text, True, (255, 235, 150))
         surf.blit(t, t.get_rect(center=(W // 2, H // 2)))
         t2 = fonts["small"].render("主机按 R 开始新的一局", True, (200, 210, 230))
@@ -274,6 +309,16 @@ def _draw_hud(surf, state, fonts, my_id):
     bw = 260
     bx = 24 if i == 0 else W - 24 - bw
     by = 24
+
+    # 用户名（分队模式下附带队伍名）
+    name = p.get("name") or f"玩家 {i + 1}"
+    if state.get("teams"):
+        team = p.get("team", -1)
+        team_names = config.TEAM_NAMES
+        if 0 <= team < len(team_names):
+            name = f"{name}（{team_names[team]}）"
+    nt = fonts["small"].render(name, True, col)
+    surf.blit(nt, (bx, by - 22))
 
     # 血条
     pygame.draw.rect(surf, (36, 40, 54), (bx, by, bw, 22), border_radius=6)

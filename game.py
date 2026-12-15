@@ -1,6 +1,7 @@
 import math
 import random
 
+import arena
 import config
 
 
@@ -52,6 +53,7 @@ class Player:
         self.hp = config.MAX_HP
         self.max_hp = config.MAX_HP
         self.alive = True
+        self.team = None
 
         self.cd = 0.0
         self.cd_max = 1.0
@@ -74,21 +76,28 @@ class Player:
 
 
 class Game:
-    def __init__(self, width, height, normal_mod, special_mod, num_players=2):
+    def __init__(self, width, height, normal_mod, special_mod, num_players=2,
+                 teams=False, map_name="rect", names=None):
         self.w = width
         self.h = height
         self.normal_mod = normal_mod
         self.special_mod = special_mod
         self.num_players = num_players
+        self.teams = teams
+        self.map = map_name if map_name in arena.MAPS else "rect"
+        self.arena = arena.make_arena(self.map, width, height)
 
-        cx, cy = width / 2.0, height / 2.0
-        rx, ry = width * 0.28, height * 0.32
-        self.players = []
+        self.names = []
         for i in range(num_players):
-            ang = math.pi + math.tau * i / num_players
-            x = cx + rx * math.cos(ang)
-            y = cy + ry * math.sin(ang)
-            p = Player(i, x, y, ang)
+            name = names[i] if names and i < len(names) else ""
+            self.names.append((name or "").strip() or f"玩家{i + 1}")
+
+        points = arena.spawn_points(self.arena, num_players, config.BALL_RADIUS)
+        cx, cy = arena.center(self.arena)
+        self.players = []
+        for i, (x, y) in enumerate(points):
+            p = Player(i, x, y, math.atan2(cy - y, cx - x))
+            p.team = (i % 2) if teams else None
             # 默认瞄准方向：指向场地中心（准备阶段还没动鼠标时的兜底）
             p.mouse = (cx, cy)
             self.players.append(p)
@@ -110,7 +119,14 @@ class Game:
 
     # ---------- 工具 ----------
     def in_bounds(self, x, y, r=0):
-        return r <= x <= self.w - r and r <= y <= self.h - r
+        return arena.contains(self.arena, x, y, r)
+
+    def are_allies(self, a, b):
+        if a == b:
+            return True
+        if self.teams:
+            return self.players[a].team == self.players[b].team
+        return False
 
     def aim_direction(self, p):
         dx = p.mouse[0] - p.x
@@ -231,20 +247,8 @@ class Game:
 
         p.x += p.vx * dt
         p.y += p.vy * dt
-
-        r = p.radius
-        if p.x < r:
-            p.x = r
-            p.vx = abs(p.vx)
-        elif p.x > self.w - r:
-            p.x = self.w - r
-            p.vx = -abs(p.vx)
-        if p.y < r:
-            p.y = r
-            p.vy = abs(p.vy)
-        elif p.y > self.h - r:
-            p.y = self.h - r
-            p.vy = -abs(p.vy)
+        p.x, p.y, p.vx, p.vy = arena.constrain(
+            self.arena, p.x, p.y, p.vx, p.vy, p.radius)
 
         speed = math.hypot(p.vx, p.vy)
         if speed > 1e-6:
@@ -261,7 +265,7 @@ class Game:
             if proj.dead:
                 continue
             for p in self.players:
-                if p.id == proj.owner or not p.alive:
+                if self.are_allies(proj.owner, p.id) or not p.alive:
                     continue
                 if math.hypot(p.x - proj.x, p.y - proj.y) <= p.radius + proj.radius:
                     hp_before = p.hp
@@ -315,6 +319,12 @@ class Game:
 
     def _check_winner(self):
         alive = [p for p in self.players if p.alive]
+        if self.teams:
+            teams_alive = {p.team for p in alive}
+            if len(teams_alive) <= 1:
+                self.winner = alive[0].id if alive else -1
+                self.phase = "finished"
+            return
         if len(alive) <= 1:
             self.winner = alive[0].id if alive else -1
             self.phase = "finished"
@@ -336,15 +346,20 @@ class Game:
                 "alive": p.alive,
                 "mouse": mouse,
                 "ready": p.ready,
+                "name": self.names[p.id],
+                "team": p.team if self.teams else -1,
             })
         return {
             "phase": self.phase,
+            "map": self.map,
+            "teams": self.teams,
             "players": players,
             "projectiles": [
                 {
                     "x": pr.x, "y": pr.y, "r": pr.radius,
                     "c": list(pr.color), "k": pr.KIND,
                     "vx": pr.vx, "vy": pr.vy,
+                    "owner": pr.owner,
                 }
                 for pr in self.projectiles
             ],
