@@ -74,16 +74,25 @@ class Player:
 
 
 class Game:
-    def __init__(self, width, height, normal_mod, special_mod):
+    def __init__(self, width, height, normal_mod, special_mod, num_players=2):
         self.w = width
         self.h = height
         self.normal_mod = normal_mod
         self.special_mod = special_mod
+        self.num_players = num_players
 
-        self.players = [
-            Player(0, width * 0.25, height * 0.5, 0.0),
-            Player(1, width * 0.75, height * 0.5, math.pi),
-        ]
+        cx, cy = width / 2.0, height / 2.0
+        rx, ry = width * 0.28, height * 0.32
+        self.players = []
+        for i in range(num_players):
+            ang = math.pi + math.tau * i / num_players
+            x = cx + rx * math.cos(ang)
+            y = cy + ry * math.sin(ang)
+            p = Player(i, x, y, ang)
+            # 默认瞄准方向：指向场地中心（准备阶段还没动鼠标时的兜底）
+            p.mouse = (cx, cy)
+            self.players.append(p)
+
         self.projectiles = []
         self.particles = []
         self.popups = []
@@ -98,10 +107,6 @@ class Game:
         for p in self.players:
             p.cd_max = cd
             p.hits_needed = hits
-
-        # 默认瞄准方向：各自指向对手（准备阶段还没动鼠标时的兜底）
-        self.players[0].mouse = (self.players[1].x, self.players[1].y)
-        self.players[1].mouse = (self.players[0].x, self.players[0].y)
 
     # ---------- 工具 ----------
     def in_bounds(self, x, y, r=0):
@@ -151,7 +156,7 @@ class Game:
                 if n_left > 0:
                     p.ready = True
                     p.locked_dir = self.aim_direction(p)
-            if all(pl.ready for pl in self.players):
+            if all(pl.ready for pl in self.players if pl.alive):
                 self._start_battle()
             return
 
@@ -301,12 +306,18 @@ class Game:
                 life=0.35, color=(255, 200, 90), radius=16.0, kind="ring",
             ))
 
+    def eliminate(self, pid):
+        p = self.players[pid]
+        p.hp = 0
+        p.alive = False
+        if self.phase == "playing":
+            self._check_winner()
+
     def _check_winner(self):
-        for p in self.players:
-            if p.hp <= 0:
-                self.winner = 1 - p.id
-                self.phase = "finished"
-                return
+        alive = [p for p in self.players if p.alive]
+        if len(alive) <= 1:
+            self.winner = alive[0].id if alive else -1
+            self.phase = "finished"
 
     # ---------- 状态序列化（按视角裁剪） ----------
     def build_state(self, viewer=0):

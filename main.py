@@ -1,4 +1,3 @@
-import argparse
 import os
 import socket
 import sys
@@ -15,6 +14,8 @@ from game import Game
 from net import Connection
 from render import draw_state, draw_waiting
 
+
+# ============================ 字体 ============================
 
 def make_fonts():
     pygame.font.init()
@@ -41,17 +42,278 @@ def make_fonts():
     return {"big": f(42), "mid": f(24), "small": f(16)}
 
 
-def _poll_clicks(left, right):
-    for e in pygame.event.get():
-        if e.type == pygame.QUIT:
-            return left, right, False
-        if e.type == pygame.MOUSEBUTTONDOWN:
-            if e.button == 1:
-                left += 1
-            elif e.button == 3:
-                right += 1
-    return left, right, True
+# ============================ UI 组件 ============================
 
+class Button:
+    def __init__(self, rect, text, color=(70, 130, 220)):
+        self.rect = pygame.Rect(rect)
+        self.text = text
+        self.color = color
+        self.hovered = False
+
+    def handle(self, event):
+        if event.type == pygame.MOUSEMOTION:
+            self.hovered = self.rect.collidepoint(event.pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect.collidepoint(event.pos):
+                return True
+        return False
+
+    def draw(self, surface, font):
+        base = self.color
+        if self.hovered:
+            base = tuple(min(255, c + 30) for c in base)
+        pygame.draw.rect(surface, base, self.rect, border_radius=10)
+        pygame.draw.rect(surface, (255, 255, 255), self.rect, 2, border_radius=10)
+        t = font.render(self.text, True, (255, 255, 255))
+        surface.blit(t, t.get_rect(center=self.rect.center))
+
+
+class TextInput:
+    def __init__(self, rect, text="", placeholder="", max_len=20, numeric_only=False):
+        self.rect = pygame.Rect(rect)
+        self.text = text
+        self.placeholder = placeholder
+        self.max_len = max_len
+        self.numeric_only = numeric_only
+        self.active = False
+        self.cursor_visible = True
+        self.cursor_timer = 0.0
+
+    def handle(self, event):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            was_active = self.active
+            self.active = self.rect.collidepoint(event.pos)
+            if self.active and not was_active:
+                try:
+                    pygame.key.start_text_input()
+                    pygame.key.set_text_input_rect(self.rect)
+                except Exception:
+                    pass
+            return False
+        if not self.active:
+            return False
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_BACKSPACE:
+            self.text = self.text[:-1]
+            return True
+        if event.type == pygame.TEXTINPUT:
+            self._insert(event.text)
+            return True
+        return False
+
+    def _insert(self, s):
+        for ch in s:
+            if not ch.isascii():
+                continue
+            if self.numeric_only and ch not in "0123456789":
+                continue
+            if len(self.text) >= self.max_len:
+                break
+            self.text += ch
+
+    def update(self, dt):
+        if self.active:
+            self.cursor_timer += dt
+            if self.cursor_timer >= 0.5:
+                self.cursor_timer -= 0.5
+                self.cursor_visible = not self.cursor_visible
+        else:
+            self.cursor_visible = True
+
+    def draw(self, surface, font):
+        bg = (36, 42, 60) if self.active else (26, 30, 44)
+        border = (100, 160, 240) if self.active else (60, 70, 95)
+        pygame.draw.rect(surface, bg, self.rect, border_radius=6)
+        pygame.draw.rect(surface, border, self.rect, 2, border_radius=6)
+
+        text = self.text if self.text else self.placeholder
+        color = (230, 235, 245) if self.text else (95, 105, 130)
+        t = font.render(text, True, color)
+        surface.blit(t, (self.rect.x + 12, self.rect.centery - t.get_height() // 2))
+
+        if self.active and self.cursor_visible:
+            w = font.size(self.text)[0]
+            cx = self.rect.x + 12 + w + 1
+            pygame.draw.line(surface, (230, 235, 245),
+                             (cx, self.rect.y + 8),
+                             (cx, self.rect.bottom - 8), 2)
+
+
+# ============================ 菜单 ============================
+
+def _parse_port(s):
+    s = (s or "").strip()
+    if not s.isdigit():
+        return None
+    p = int(s)
+    if 1 <= p <= 65535:
+        return p
+    return None
+
+
+def run_menu(screen, fonts):
+    """
+    返回：
+        None                       用户关闭窗口 / 主菜单按 ESC
+        ("host", port, players)    创建房间（players 为房间人数）
+        ("join", host, port)       加入房间
+    """
+    W, H = screen.get_size()
+    clock = pygame.time.Clock()
+    state = "main"
+    error_msg = ""
+
+    btn_host = Button((W // 2 - 160, H // 2 - 40, 320, 64), "创建房间")
+    btn_join = Button((W // 2 - 160, H // 2 + 50, 320, 64), "加入房间")
+
+    port_input_host = TextInput(
+        (W // 2 - 100, H // 2 + 15, 200, 44),
+        text=str(config.PORT), placeholder="端口",
+        max_len=5, numeric_only=True,
+    )
+    max_players = config.MIN_PLAYERS
+    btn_cnt_minus = Button((W // 2 - 100, H // 2 - 65, 44, 44), "－", color=(100, 110, 130))
+    btn_cnt_plus = Button((W // 2 + 56, H // 2 - 65, 44, 44), "＋", color=(100, 110, 130))
+    btn_start_host = Button((W // 2 - 100, H // 2 + 80, 200, 50), "开始监听", color=(70, 160, 110))
+    btn_back_host = Button((W // 2 - 100, H // 2 + 145, 200, 44), "返回", color=(100, 110, 130))
+
+    ip_input = TextInput(
+        (W // 2 - 120, H // 2 - 20, 240, 44),
+        text="127.0.0.1", placeholder="IP 地址", max_len=40,
+    )
+    port_input_join = TextInput(
+        (W // 2 - 120, H // 2 + 60, 240, 44),
+        text=str(config.PORT), placeholder="端口",
+        max_len=5, numeric_only=True,
+    )
+    btn_connect = Button((W // 2 - 120, H // 2 + 125, 240, 50), "连接", color=(70, 160, 110))
+    btn_back_join = Button((W // 2 - 120, H // 2 + 190, 240, 44), "返回", color=(100, 110, 130))
+
+    while True:
+        dt = clock.tick(60) / 1000.0
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                if state == "main":
+                    return None
+                state = "main"
+                error_msg = ""
+                continue
+
+            if state == "main":
+                if btn_host.handle(event):
+                    state = "host"
+                    error_msg = ""
+                elif btn_join.handle(event):
+                    state = "join"
+                    error_msg = ""
+            elif state == "host":
+                port_input_host.handle(event)
+                if btn_cnt_minus.handle(event):
+                    max_players = max(config.MIN_PLAYERS, max_players - 1)
+                elif btn_cnt_plus.handle(event):
+                    max_players = min(config.MAX_PLAYERS, max_players + 1)
+                elif btn_start_host.handle(event):
+                    port = _parse_port(port_input_host.text)
+                    if port is None:
+                        error_msg = "端口需为 1-65535 的整数"
+                    else:
+                        return ("host", port, max_players)
+                elif btn_back_host.handle(event):
+                    state = "main"
+                    error_msg = ""
+            elif state == "join":
+                ip_input.handle(event)
+                port_input_join.handle(event)
+                if btn_connect.handle(event):
+                    host = ip_input.text.strip()
+                    port = _parse_port(port_input_join.text)
+                    if not host:
+                        error_msg = "请输入 IP 地址"
+                    elif port is None:
+                        error_msg = "端口需为 1-65535 的整数"
+                    else:
+                        return ("join", host, port)
+                elif btn_back_join.handle(event):
+                    state = "main"
+                    error_msg = ""
+
+        # 更新
+        if state == "host":
+            port_input_host.update(dt)
+        elif state == "join":
+            ip_input.update(dt)
+            port_input_join.update(dt)
+
+        # 绘制
+        screen.fill((13, 15, 22))
+
+        title = fonts["big"].render("弹球竞技场", True, (230, 235, 245))
+        screen.blit(title, title.get_rect(center=(W // 2, 90)))
+        sub = fonts["small"].render("Ball Arena · 多人联机", True, (130, 140, 165))
+        screen.blit(sub, sub.get_rect(center=(W // 2, 130)))
+
+        if state == "main":
+            btn_host.draw(screen, fonts["mid"])
+            btn_join.draw(screen, fonts["mid"])
+            tip = fonts["small"].render("ESC 退出", True, (110, 120, 145))
+            screen.blit(tip, tip.get_rect(center=(W // 2, H - 40)))
+        elif state == "host":
+            label = fonts["mid"].render("创建房间", True, (230, 235, 245))
+            screen.blit(label, label.get_rect(center=(W // 2, H // 2 - 115)))
+            lbl = fonts["small"].render("房间人数", True, (180, 190, 215))
+            screen.blit(lbl, (port_input_host.rect.x, btn_cnt_minus.rect.y - 22))
+            btn_cnt_minus.draw(screen, fonts["mid"])
+            cnt = fonts["mid"].render(str(max_players), True, (230, 235, 245))
+            screen.blit(cnt, cnt.get_rect(center=(W // 2, btn_cnt_minus.rect.centery)))
+            btn_cnt_plus.draw(screen, fonts["mid"])
+            lbl = fonts["small"].render("监听端口", True, (180, 190, 215))
+            screen.blit(lbl, (port_input_host.rect.x, port_input_host.rect.y - 22))
+            port_input_host.draw(screen, fonts["mid"])
+            btn_start_host.draw(screen, fonts["mid"])
+            btn_back_host.draw(screen, fonts["small"])
+        elif state == "join":
+            label = fonts["mid"].render("加入房间", True, (230, 235, 245))
+            screen.blit(label, label.get_rect(center=(W // 2, H // 2 - 90)))
+            lbl = fonts["small"].render("主机 IP", True, (180, 190, 215))
+            screen.blit(lbl, (ip_input.rect.x, ip_input.rect.y - 22))
+            ip_input.draw(screen, fonts["mid"])
+            lbl = fonts["small"].render("端口", True, (180, 190, 215))
+            screen.blit(lbl, (port_input_join.rect.x, port_input_join.rect.y - 22))
+            port_input_join.draw(screen, fonts["mid"])
+            btn_connect.draw(screen, fonts["mid"])
+            btn_back_join.draw(screen, fonts["small"])
+
+        if error_msg:
+            e = fonts["small"].render(error_msg, True, (255, 120, 120))
+            screen.blit(e, e.get_rect(center=(W // 2, H - 60)))
+
+        pygame.display.flip()
+
+
+# ============================ 消息提示 ============================
+
+def _show_message(screen, fonts, text):
+    """显示消息，等用户按任意键。返回 False = 关闭窗口。"""
+    clock = pygame.time.Clock()
+    W, H = screen.get_size()
+    while True:
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                return False
+            if e.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+                return True
+        screen.fill((13, 15, 22))
+        t = fonts["mid"].render(text, True, (255, 150, 150))
+        screen.blit(t, t.get_rect(center=(W // 2, H // 2 - 10)))
+        tip = fonts["small"].render("按任意键继续", True, (130, 140, 165))
+        screen.blit(tip, tip.get_rect(center=(W // 2, H // 2 + 35)))
+        pygame.display.flip()
+        clock.tick(60)
+
+
+# ============================ 通用 ============================
 
 def _local_input(left, right):
     mx, my = pygame.mouse.get_pos()
@@ -60,40 +322,79 @@ def _local_input(left, right):
 
 # ============================ Host ============================
 
-def wait_for_client(srv, screen, fonts, port):
-    """阻塞等待客户端连接；用户关闭窗口则返回 None。"""
+def _wait_for_players(srv, screen, fonts, port, max_players, conns):
+    """等待客户端加入直到满员或主机按 Enter 提前开始。
+    conns: [{"pid": int, "conn": Connection}]
+    返回 "ok" | "cancel" | "quit"
+    """
+    clock = pygame.time.Clock()
     while True:
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
-                return None
-        draw_waiting(screen, fonts, f"等待玩家 2 连接（端口 {port}）…")
+                return "quit"
+            if e.type == pygame.KEYDOWN:
+                if e.key == pygame.K_ESCAPE:
+                    return "cancel"
+                if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and conns:
+                    return "ok"
+
+        for entry in list(conns):
+            conn = entry["conn"]
+            conn.drain()
+            if not conn.alive:
+                conns.remove(entry)
+                conn.close()
+                print(f"[Host] 玩家 {entry['pid'] + 1} 已离开")
+
+        total = len(conns) + 1
+        if total >= max_players:
+            return "ok"
+
+        if conns:
+            hint = "Enter 开始 / ESC 取消"
+        else:
+            hint = "ESC 取消"
+        draw_waiting(screen, fonts,
+                     f"等待玩家 {total + 1}/{max_players} 连接… 端口 {port}（{hint}）")
         pygame.display.flip()
         try:
             s, addr = srv.accept()
-            conn = Connection(s)
-            print("[Host] 玩家 2 已连接:", addr)
-            return conn
         except socket.timeout:
-            pass
+            continue
         except OSError:
-            return None
+            return "cancel"
+
+        used = {entry["pid"] for entry in conns}
+        pid = next(i for i in range(1, max_players) if i not in used)
+        conn = Connection(s)
+        if not conn.send({"type": "welcome", "player_id": pid,
+                          "max_players": max_players}):
+            conn.close()
+            continue
+        conns.append({"pid": pid, "conn": conn})
+        print(f"[Host] 玩家 {pid + 1} 已连接: {addr}")
+        clock.tick(60)
 
 
-def run_host_match(conn, screen, fonts):
+def _run_host_match(conns, screen, fonts, max_players):
     """
-    运行一局直到客户端断开或窗口关闭。
-    返回 True  = 客户端断开，应回到等待界面；
-    返回 False = 用户关闭窗口，退出程序。
+    conns: [{"pid": int, "conn": Connection}]（同一批连接可连续多局）
+    返回：
+        'empty'       所有客户端已断开（回等待界面）
+        'esc'         主机按 ESC（回菜单）
+        'quit'        关闭窗口（退出程序）
     """
     normal = load_module(os.path.join(ROOT, "attacks", "normal"), config.NORMAL_ATTACK)
     special = load_module(os.path.join(ROOT, "attacks", "special"), config.SPECIAL_SKILL)
     clock = pygame.time.Clock()
 
-    game = Game(config.WIDTH, config.HEIGHT, normal, special)
-
+    eliminated = set()
+    game = Game(config.WIDTH, config.HEIGHT, normal, special, max_players)
     left = right = 0
-    remote = {"mx": config.WIDTH * 0.75, "my": config.HEIGHT / 2,
-              "left": 0, "right": 0}
+    remotes = {}
+    for entry in conns:
+        p = game.players[entry["pid"]]
+        remotes[entry["pid"]] = {"mx": p.x, "my": p.y, "left": 0, "right": 0}
 
     while True:
         dt = min(clock.tick(60) / 1000.0, 0.05)
@@ -101,134 +402,193 @@ def run_host_match(conn, screen, fonts):
         restart = False
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
-                return False
+                return "quit"
             elif e.type == pygame.MOUSEBUTTONDOWN:
                 if e.button == 1:
                     left += 1
                 elif e.button == 3:
                     right += 1
             elif e.type == pygame.KEYDOWN:
+                if e.key == pygame.K_ESCAPE:
+                    return "esc"
                 key = getattr(e, "unicode", "") or ""
-                # 仅结算后可重启；战斗中不可重启
                 if (e.key == pygame.K_r or key in ("r", "R")) and game.phase == "finished":
                     restart = True
 
         if restart:
-            game = Game(config.WIDTH, config.HEIGHT, normal, special)
+            game = Game(config.WIDTH, config.HEIGHT, normal, special, max_players)
+            for pid in eliminated:
+                game.eliminate(pid)
             game.players[0].left_prev = left
             game.players[0].right_prev = right
-            game.players[1].left_prev = remote.get("left", 0)
-            game.players[1].right_prev = remote.get("right", 0)
+            for pid, inp in remotes.items():
+                game.players[pid].left_prev = inp.get("left", 0)
+                game.players[pid].right_prev = inp.get("right", 0)
 
-        disconnected = False
-        for pkt in conn.drain():
-            if pkt is None:
-                disconnected = True
-                break
-            if pkt.get("type") == "input":
-                remote = pkt
-        if disconnected or not conn.alive:
-            return True
+        for entry in list(conns):
+            pid = entry["pid"]
+            conn = entry["conn"]
+            for pkt in conn.drain():
+                if pkt is None:
+                    break
+                if pkt.get("type") == "input":
+                    remotes[pid] = pkt
+        for entry in list(conns):
+            conn = entry["conn"]
+            if conn.alive:
+                continue
+            pid = entry["pid"]
+            conns.remove(entry)
+            conn.close()
+            eliminated.add(pid)
+            game.eliminate(pid)
+            print(f"[Host] 玩家 {pid + 1} 已断开")
+        if not conns:
+            return "empty"
 
         local = _local_input(left, right)
         game.handle_input(0, local)
-        game.handle_input(1, remote)
+        for entry in conns:
+            pid = entry["pid"]
+            game.handle_input(pid, remotes[pid])
         game.update(dt)
 
-        state_host = game.build_state(0)
-        state_client = game.build_state(1)
-        if not conn.send({"type": "state", **state_client}):
-            return True
-        draw_state(screen, state_host, fonts, 0)
+        for entry in list(conns):
+            pid = entry["pid"]
+            entry["conn"].send({"type": "state", **game.build_state(pid)})
+        draw_state(screen, game.build_state(0), fonts, 0)
         pygame.display.flip()
 
 
-def run_host(port):
-    pygame.init()
-    screen = pygame.display.set_mode((config.WIDTH, config.HEIGHT))
-    pygame.display.set_caption("弹球对战 - 主机")
-    fonts = make_fonts()
+def run_host_session(screen, fonts, port, max_players):
+    """主机会话。返回 True = 回菜单；False = 退出程序。"""
+    try:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", port))
+        srv.listen(max(1, max_players - 1))
+        srv.settimeout(0.1)
+    except OSError as e:
+        print(f"[Host] 启动失败: {e}")
+        return _show_message(screen, fonts, f"端口 {port} 启动失败：{e}")
 
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", port))
-    srv.listen(1)
-    srv.settimeout(0.1)
+    def close_all(conns):
+        for entry in conns:
+            entry["conn"].close()
 
-    print(f"[Host] 监听端口 {port}，等待玩家 2 …")
     try:
         while True:
-            conn = wait_for_client(srv, screen, fonts, port)
-            if conn is None:
-                break
-            try:
-                keep = run_host_match(conn, screen, fonts)
-            finally:
-                conn.close()
-            if not keep:
-                break
-            print("[Host] 客户端已断开，回到等待界面 …")
+            conns = []
+            action = _wait_for_players(srv, screen, fonts, port, max_players, conns)
+            if action == "quit":
+                close_all(conns)
+                return False
+            if action == "cancel":
+                close_all(conns)
+                return True
+
+            result = _run_host_match(conns, screen, fonts, max_players)
+            close_all(conns)
+            if result == "quit":
+                return False
+            if result == "esc":
+                return True
+            # result == "empty"：所有客户端断开，回到等待界面
     finally:
-        srv.close()
-        pygame.quit()
+        try:
+            srv.close()
+        except Exception:
+            pass
 
 
 # ============================ Client ============================
 
-def run_client(host, port):
-    pygame.init()
-    screen = pygame.display.set_mode((config.WIDTH, config.HEIGHT))
-    pygame.display.set_caption("弹球对战 - 客户端")
-    clock = pygame.time.Clock()
-    fonts = make_fonts()
-
+def run_client_session(screen, fonts, host, port):
+    """客户端会话。返回 True = 回菜单；False = 退出程序。"""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(5.0)
     try:
         sock.connect((host, port))
     except OSError as e:
-        print("[Client] 连接失败:", e)
-        pygame.quit()
-        return
+        sock.close()
+        print(f"[Client] 连接失败: {e}")
+        return _show_message(screen, fonts, f"连接失败：{e}")
+    sock.settimeout(None)
+
     conn = Connection(sock)
     print(f"[Client] 已连接到 {host}:{port}")
 
+    clock = pygame.time.Clock()
     left = right = 0
     state = None
+    my_id = None
     running = True
+
     while running:
         clock.tick(60)
 
-        left, right, ok = _poll_clicks(left, right)
-        if not ok:
-            running = False
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                conn.close()
+                return False
+            if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+                conn.close()
+                return True
+            if e.type == pygame.MOUSEBUTTONDOWN:
+                if e.button == 1:
+                    left += 1
+                elif e.button == 3:
+                    right += 1
 
-        conn.send({"type": "input", **_local_input(left, right)})
+        if conn.alive:
+            conn.send({"type": "input", **_local_input(left, right)})
 
         for pkt in conn.drain():
             if pkt is None:
                 running = False
                 break
-            if pkt.get("type") == "state":
+            kind = pkt.get("type")
+            if kind == "welcome":
+                my_id = pkt.get("player_id", 1)
+                print(f"[Client] 分配为玩家 {my_id + 1}")
+            elif kind == "state":
                 state = pkt
 
-        if state is None:
+        if my_id is None:
+            draw_waiting(screen, fonts, "已连接，等待主机分配席位…")
+        elif state is None:
             draw_waiting(screen, fonts, "已连接，等待游戏开始…")
         else:
-            draw_state(screen, state, fonts, 1)
+            draw_state(screen, state, fonts, my_id)
         pygame.display.flip()
 
     conn.close()
-    pygame.quit()
+    return True
+
+
+# ============================ 入口 ============================
+
+def main():
+    pygame.init()
+    screen = pygame.display.set_mode((config.WIDTH, config.HEIGHT))
+    pygame.display.set_caption("弹球竞技场 · Ball Arena")
+    fonts = make_fonts()
+
+    try:
+        while True:
+            result = run_menu(screen, fonts)
+            if result is None:
+                break
+            kind = result[0]
+            if kind == "host":
+                if not run_host_session(screen, fonts, result[1], result[2]):
+                    break
+            elif kind == "join":
+                if not run_client_session(screen, fonts, result[1], result[2]):
+                    break
+    finally:
+        pygame.quit()
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["host", "join"])
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=config.PORT)
-    args = ap.parse_args()
-
-    if args.mode == "host":
-        run_host(args.port)
-    else:
-        run_client(args.host, args.port)
+    main()

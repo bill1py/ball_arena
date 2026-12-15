@@ -2,7 +2,16 @@ import math
 
 import pygame
 
-PLAYER_COLORS = [(70, 200, 255), (255, 140, 70)]
+PLAYER_COLORS = [
+    (70, 200, 255),
+    (255, 140, 70),
+    (120, 230, 120),
+    (235, 100, 220),
+    (255, 220, 90),
+    (130, 150, 255),
+    (90, 230, 210),
+    (255, 110, 140),
+]
 BG = (13, 15, 22)
 BORDER = (55, 65, 95)
 
@@ -152,7 +161,7 @@ def draw_state(surf, state, fonts, my_id=0):
         for i, p in enumerate(state["players"]):
             if not p["alive"] or i != my_id:
                 continue
-            _draw_aim_line(surf, p, PLAYER_COLORS[i])
+            _draw_aim_line(surf, p, PLAYER_COLORS[i % len(PLAYER_COLORS)])
 
     # ---- 投射物 ----
     for pr in state.get("projectiles", []):
@@ -178,10 +187,11 @@ def draw_state(surf, state, fonts, my_id=0):
     _draw_particles(surf, state.get("particles", []))
 
     # ---- 小球 ----
+    many = len(state["players"]) > 2
     for i, p in enumerate(state["players"]):
         if not p["alive"]:
             continue
-        col = PLAYER_COLORS[i]
+        col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
         x, y, r = p["x"], p["y"], p["r"]
 
         glow = pygame.Surface((int(r * 4), int(r * 4)), pygame.SRCALPHA)
@@ -190,6 +200,10 @@ def draw_state(surf, state, fonts, my_id=0):
 
         pygame.draw.circle(surf, col, (int(x), int(y)), int(r))
         pygame.draw.circle(surf, (255, 255, 255), (int(x), int(y)), int(r), 2)
+
+        if many:
+            num = fonts["small"].render(str(i + 1), True, (20, 24, 34))
+            surf.blit(num, num.get_rect(center=(int(x), int(y))))
 
         # 球顶小血条（敌人只保留这一条血量信息）
         _draw_ball_hp(surf, p, col)
@@ -214,14 +228,14 @@ def draw_state(surf, state, fonts, my_id=0):
     if phase == "ready":
         me = state["players"][my_id]
         if me.get("ready"):
-            msg = "已锁定初始方向，等待对方确认…"
+            msg = "已锁定初始方向，等待其他玩家确认…"
             col = (180, 200, 230)
         else:
             msg = "移动鼠标选择初始方向，左键确认"
             col = (255, 235, 150)
         t = fonts["mid"].render(msg, True, col)
         surf.blit(t, t.get_rect(center=(W // 2, H - 56)))
-        t2 = fonts["small"].render("双方确认后战斗开始", True, (130, 140, 165))
+        t2 = fonts["small"].render("所有玩家确认后战斗开始", True, (130, 140, 165))
         surf.blit(t2, t2.get_rect(center=(W // 2, H - 28)))
 
     # ---- 结算 ----
@@ -256,7 +270,7 @@ def _draw_hud(surf, state, fonts, my_id):
 
     i = my_id
     p = state["players"][i]
-    col = PLAYER_COLORS[i]
+    col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
     bw = 260
     bx = 24 if i == 0 else W - 24 - bw
     by = 24

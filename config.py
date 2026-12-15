@@ -3,6 +3,10 @@ WIDTH = 1000
 HEIGHT = 640
 PORT = 5555
 
+# 房间人数范围（含主机本人）
+MIN_PLAYERS = 2
+MAX_PLAYERS = 8
+
 # 使用哪个普通攻击模块 / 特殊技能模块
 # 改成 attacks/normal/ 或 attacks/special/ 下的其他文件名即可
 NORMAL_ATTACK = "bullet"
