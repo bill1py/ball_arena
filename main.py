@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import sys
@@ -70,6 +71,67 @@ class Button:
         surface.blit(t, t.get_rect(center=self.rect.center))
 
 
+# ============================ 剪贴板 ============================
+
+_tk_root = None
+_tk_failed = False
+
+
+def _ensure_tk():
+    global _tk_root, _tk_failed
+    if _tk_failed:
+        return None
+    if _tk_root is None:
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+            root.withdraw()
+            _tk_root = root
+        except Exception:
+            _tk_failed = True
+            return None
+    return _tk_root
+
+
+def _clipboard_get():
+    root = _ensure_tk()
+    if root is not None:
+        try:
+            return str(root.clipboard_get())
+        except Exception:
+            return ""
+    try:
+        import pygame.scrap as scrap
+        if not scrap.get_init():
+            scrap.init()
+        data = scrap.get(pygame.SCRAP_TEXT)
+        if data:
+            return data.decode("utf-8", "ignore").replace("\x00", "")
+    except Exception:
+        pass
+    return ""
+
+
+def _clipboard_set(text):
+    if not text:
+        return
+    root = _ensure_tk()
+    if root is not None:
+        try:
+            root.clipboard_clear()
+            root.clipboard_append(text)
+            return
+        except Exception:
+            pass
+    try:
+        import pygame.scrap as scrap
+        if not scrap.get_init():
+            scrap.init()
+        scrap.put(pygame.SCRAP_TEXT, text.encode("utf-8"))
+    except Exception:
+        pass
+
+
 class TextInput:
     def __init__(self, rect, text="", placeholder="", max_len=20, numeric_only=False,
                  allow_unicode=False):
@@ -82,11 +144,15 @@ class TextInput:
         self.active = False
         self.cursor_visible = True
         self.cursor_timer = 0.0
+        self.backspace_held = False
+        self.backspace_timer = 0.0
 
     def handle(self, event):
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             was_active = self.active
             self.active = self.rect.collidepoint(event.pos)
+            if not self.active:
+                self.backspace_held = False
             if self.active and not was_active:
                 try:
                     pygame.key.start_text_input()
@@ -96,13 +162,30 @@ class TextInput:
             return False
         if not self.active:
             return False
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_BACKSPACE:
-            self.text = self.text[:-1]
-            return True
+        if event.type == pygame.KEYUP and event.key == pygame.K_BACKSPACE:
+            self.backspace_held = False
+            return False
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_BACKSPACE:
+                self._backspace()
+                self.backspace_held = True
+                self.backspace_timer = -0.35
+                return True
+            mods = getattr(event, "mod", 0) or pygame.key.get_mods()
+            if mods & pygame.KMOD_CTRL:
+                if event.key == pygame.K_v:
+                    self._insert(_clipboard_get())
+                    return True
+                if event.key == pygame.K_c:
+                    _clipboard_set(self.text)
+                    return True
         if event.type == pygame.TEXTINPUT:
             self._insert(event.text)
             return True
         return False
+
+    def _backspace(self):
+        self.text = self.text[:-1]
 
     def _insert(self, s):
         for ch in s:
@@ -122,8 +205,14 @@ class TextInput:
             if self.cursor_timer >= 0.5:
                 self.cursor_timer -= 0.5
                 self.cursor_visible = not self.cursor_visible
+            if self.backspace_held:
+                self.backspace_timer += dt
+                while self.backspace_timer >= 0.05 and self.text:
+                    self.backspace_timer -= 0.05
+                    self._backspace()
         else:
             self.cursor_visible = True
+            self.backspace_held = False
 
     def draw(self, surface, font):
         bg = (36, 42, 60) if self.active else (26, 30, 44)
@@ -146,6 +235,10 @@ class TextInput:
 
 # ============================ 菜单 ============================
 
+ROOMS_FILE = os.path.join(ROOT, "rooms.json")
+MAX_ROOM_HISTORY = 5
+
+
 def _parse_port(s):
     s = (s or "").strip()
     if not s.isdigit():
@@ -156,21 +249,58 @@ def _parse_port(s):
     return None
 
 
-def run_menu(screen, fonts):
+def _load_rooms():
+    try:
+        with open(ROOMS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    rooms = []
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            host = str(item.get("host", "")).strip()
+            port = item.get("port")
+            if host and isinstance(port, int) and 1 <= port <= 65535:
+                rooms.append({"host": host, "port": port})
+    return rooms[:MAX_ROOM_HISTORY]
+
+
+def _save_rooms(rooms):
+    try:
+        with open(ROOMS_FILE, "w", encoding="utf-8") as f:
+            json.dump(rooms[:MAX_ROOM_HISTORY], f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[Menu] 保存历史房间失败: {e}")
+
+
+def _add_room(rooms, host, port):
+    rooms = [r for r in rooms if not (r["host"] == host and r["port"] == port)]
+    rooms.insert(0, {"host": host, "port": port})
+    return rooms[:MAX_ROOM_HISTORY]
+
+
+def run_menu(screen, fonts, session=None):
     """
+    session: 可选 dict，用于在同一次运行内暂存用户名（session["username"]）。
     返回：
         None                                        用户关闭窗口 / 主菜单按 ESC
         ("host", port, players, teams, map, name)  创建房间
         ("join", host, port, name)                  加入房间
     """
+    if session is None:
+        session = {}
     W, H = screen.get_size()
     clock = pygame.time.Clock()
     state = "main"
     error_msg = ""
+    rooms = _load_rooms()
 
     username_input = TextInput(
         (W // 2 - 120, 190, 240, 44),
-        placeholder="用户名（可选）", max_len=12, allow_unicode=True,
+        text=session.get("username", ""), placeholder="用户名（可选）",
+        max_len=12, allow_unicode=True,
     )
     btn_host = Button((W // 2 - 160, H // 2 - 40, 320, 64), "创建房间")
     btn_join = Button((W // 2 - 160, H // 2 + 50, 320, 64), "加入房间")
@@ -192,16 +322,25 @@ def run_menu(screen, fonts):
     btn_back_host = Button((W // 2 - 100, 455, 200, 44), "返回", color=(100, 110, 130))
 
     ip_input = TextInput(
-        (W // 2 - 120, H // 2 - 20, 240, 44),
+        (W // 2 - 120, 205, 240, 40),
         text="127.0.0.1", placeholder="IP 地址", max_len=40,
     )
     port_input_join = TextInput(
-        (W // 2 - 120, H // 2 + 60, 240, 44),
+        (W // 2 - 120, 260, 240, 40),
         text=str(config.PORT), placeholder="端口",
         max_len=5, numeric_only=True,
     )
-    btn_connect = Button((W // 2 - 120, H // 2 + 125, 240, 50), "连接", color=(70, 160, 110))
-    btn_back_join = Button((W // 2 - 120, H // 2 + 190, 240, 44), "返回", color=(100, 110, 130))
+    btn_connect = Button((W // 2 - 120, 315, 240, 44), "连接", color=(70, 160, 110))
+    btn_back_join = Button((W // 2 - 120, 366, 240, 36), "返回", color=(100, 110, 130))
+
+    def make_room_buttons():
+        return [
+            Button((W // 2 - 140, 444 + i * 32, 280, 28),
+                   f"{r['host']}:{r['port']}", color=(55, 65, 95))
+            for i, r in enumerate(rooms)
+        ]
+
+    room_buttons = make_room_buttons()
 
     while True:
         dt = clock.tick(60) / 1000.0
@@ -244,6 +383,7 @@ def run_menu(screen, fonts):
                     if port is None:
                         error_msg = "端口需为 1-65535 的整数"
                     else:
+                        session["username"] = username_input.text.strip()
                         return ("host", port, max_players, teams_on,
                                 config.MAPS[map_index],
                                 username_input.text.strip())
@@ -253,6 +393,12 @@ def run_menu(screen, fonts):
             elif state == "join":
                 ip_input.handle(event)
                 port_input_join.handle(event)
+                for i, rb in enumerate(room_buttons):
+                    if rb.handle(event):
+                        ip_input.text = rooms[i]["host"]
+                        port_input_join.text = str(rooms[i]["port"])
+                        error_msg = ""
+                        break
                 if btn_connect.handle(event):
                     host = ip_input.text.strip()
                     port = _parse_port(port_input_join.text)
@@ -261,6 +407,10 @@ def run_menu(screen, fonts):
                     elif port is None:
                         error_msg = "端口需为 1-65535 的整数"
                     else:
+                        rooms = _add_room(rooms, host, port)
+                        _save_rooms(rooms)
+                        room_buttons = make_room_buttons()
+                        session["username"] = username_input.text.strip()
                         return ("join", host, port, username_input.text.strip())
                 elif btn_back_join.handle(event):
                     state = "main"
@@ -315,19 +465,26 @@ def run_menu(screen, fonts):
             btn_back_host.draw(screen, fonts["small"])
         elif state == "join":
             label = fonts["mid"].render("加入房间", True, (230, 235, 245))
-            screen.blit(label, label.get_rect(center=(W // 2, H // 2 - 90)))
+            screen.blit(label, label.get_rect(center=(W // 2, 170)))
             lbl = fonts["small"].render("主机 IP", True, (180, 190, 215))
-            screen.blit(lbl, (ip_input.rect.x, ip_input.rect.y - 22))
+            screen.blit(lbl, (ip_input.rect.x, ip_input.rect.y - 20))
             ip_input.draw(screen, fonts["mid"])
             lbl = fonts["small"].render("端口", True, (180, 190, 215))
-            screen.blit(lbl, (port_input_join.rect.x, port_input_join.rect.y - 22))
+            screen.blit(lbl, (port_input_join.rect.x, port_input_join.rect.y - 20))
             port_input_join.draw(screen, fonts["mid"])
             btn_connect.draw(screen, fonts["mid"])
             btn_back_join.draw(screen, fonts["small"])
+            hlbl = fonts["small"].render("历史房间（点击填入）", True, (180, 190, 215))
+            screen.blit(hlbl, (W // 2 - 140, 420))
+            if not rooms:
+                none_t = fonts["small"].render("暂无历史房间", True, (95, 105, 130))
+                screen.blit(none_t, none_t.get_rect(center=(W // 2, 470)))
+            for rb in room_buttons:
+                rb.draw(screen, fonts["small"])
 
         if error_msg:
             e = fonts["small"].render(error_msg, True, (255, 120, 120))
-            screen.blit(e, e.get_rect(center=(W // 2, H - 60)))
+            screen.blit(e, e.get_rect(center=(W // 2, H - 18)))
 
         pygame.display.flip()
 
@@ -637,10 +794,11 @@ def main():
     screen = pygame.display.set_mode((config.WIDTH, config.HEIGHT))
     pygame.display.set_caption("弹球竞技场 · Ball Arena")
     fonts = make_fonts()
+    session = {"username": ""}
 
     try:
         while True:
-            result = run_menu(screen, fonts)
+            result = run_menu(screen, fonts, session)
             if result is None:
                 break
             kind = result[0]

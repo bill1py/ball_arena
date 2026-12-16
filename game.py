@@ -54,6 +54,8 @@ class Player:
         self.max_hp = config.MAX_HP
         self.alive = True
         self.team = None
+        self.damage_dealt = 0
+        self.kills = 0
 
         self.cd = 0.0
         self.cd_max = 1.0
@@ -272,6 +274,12 @@ class Game:
                     proj.on_hit(p, self)
                     actual = hp_before - p.hp
 
+                    shooter = self.players[proj.owner]
+                    if actual > 0:
+                        shooter.damage_dealt += actual
+                        if hp_before > 0 and p.hp <= 0:
+                            shooter.kills += 1
+
                     self._spawn_hit_effects(proj, p)
 
                     color = (255, 120, 120) if proj.damage >= 20 else (255, 220, 120)
@@ -348,6 +356,8 @@ class Game:
                 "ready": p.ready,
                 "name": self.names[p.id],
                 "team": p.team if self.teams else -1,
+                "dmg": p.damage_dealt,
+                "kills": p.kills,
             })
         return {
             "phase": self.phase,

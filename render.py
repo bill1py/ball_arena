@@ -267,7 +267,7 @@ def draw_state(surf, state, fonts, my_id=0):
     # ---- 结算 ----
     if state.get("winner") is not None:
         overlay = pygame.Surface((W, H), pygame.SRCALPHA)
-        overlay.fill((0, 0, 0, 150))
+        overlay.fill((0, 0, 0, 170))
         surf.blit(overlay, (0, 0))
         w = state["winner"]
         if w >= 0:
@@ -280,10 +280,69 @@ def draw_state(surf, state, fonts, my_id=0):
                 text = f"{name} 获胜！"
         else:
             text = "平局"
+
+        ranked = sorted(
+            enumerate(players),
+            key=lambda ip: (-ip[1].get("kills", 0), -ip[1].get("dmg", 0), ip[0]),
+        )
+        line_h = 30
+        table_h = (len(ranked) + 1) * line_h
+        top = H // 2 - table_h // 2 + 30
+
         t = fonts["big"].render(text, True, (255, 235, 150))
-        surf.blit(t, t.get_rect(center=(W // 2, H // 2)))
+        surf.blit(t, t.get_rect(center=(W // 2, top - 58)))
+
+        col_x = (
+            W // 2 - 240,   # 排名
+            W // 2 - 180,   # 玩家
+            W // 2 + 130,   # 造成伤害
+            W // 2 + 210,   # 击杀
+        )
+        y = top
+        for cx, htxt in zip(col_x, ("排名", "玩家", "造成伤害", "击杀")):
+            ht = fonts["small"].render(htxt, True, (190, 200, 220))
+            center = htxt in ("排名", "造成伤害", "击杀")
+            pos = (cx, y) if not center else (cx - ht.get_width() // 2, y)
+            surf.blit(ht, pos)
+        y += line_h
+        pygame.draw.line(surf, (70, 80, 105), (col_x[0] - 8, y - 2),
+                         (col_x[3] + 40, y - 2), 1)
+
+        for rank, (i, p) in enumerate(ranked, start=1):
+            col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
+            is_winner = False
+            if w >= 0:
+                if teams_on:
+                    is_winner = p.get("team", -1) == players[w].get("team", -2)
+                else:
+                    is_winner = i == w
+            if is_winner:
+                pygame.draw.rect(surf, (42, 48, 66),
+                                 (col_x[0] - 12, y - 3,
+                                  col_x[3] - col_x[0] + 60, line_h - 4),
+                                 border_radius=6)
+
+            rk = fonts["small"].render(str(rank), True, (200, 210, 230))
+            surf.blit(rk, rk.get_rect(center=(col_x[0], y + 11)))
+
+            nm = p.get("name") or f"玩家{i + 1}"
+            if teams_on:
+                team = p.get("team", -1)
+                team_names = config.TEAM_NAMES
+                if 0 <= team < len(team_names):
+                    nm = f"{nm}（{team_names[team]}）"
+            nt = fonts["small"].render(nm, True, col)
+            surf.blit(nt, (col_x[1], y + 1))
+
+            dmg = fonts["small"].render(str(int(p.get("dmg", 0))), True, (235, 240, 250))
+            surf.blit(dmg, dmg.get_rect(center=(col_x[2], y + 11)))
+            kills = fonts["small"].render(str(int(p.get("kills", 0))), True,
+                                          (255, 220, 120))
+            surf.blit(kills, kills.get_rect(center=(col_x[3], y + 11)))
+            y += line_h
+
         t2 = fonts["small"].render("主机按 R 开始新的一局", True, (200, 210, 230))
-        surf.blit(t2, t2.get_rect(center=(W // 2, H // 2 + 55)))
+        surf.blit(t2, t2.get_rect(center=(W // 2, H // 2 + table_h // 2 + 42)))
 
 
 def _draw_ball_hp(surf, p, col):
