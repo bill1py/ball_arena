@@ -286,7 +286,7 @@ def run_menu(screen, fonts, session=None):
     session: 可选 dict，用于在同一次运行内暂存用户名（session["username"]）。
     返回：
         None                                        用户关闭窗口 / 主菜单按 ESC
-        ("host", port, players, teams, map, name)  创建房间
+        ("host", port, players, teams, num_teams, map, name)  创建房间
         ("join", host, port, name)                  加入房间
     """
     if session is None:
@@ -306,20 +306,24 @@ def run_menu(screen, fonts, session=None):
     btn_join = Button((W // 2 - 160, H // 2 + 50, 320, 64), "加入房间")
 
     port_input_host = TextInput(
-        (W // 2 - 100, 325, 200, 44),
+        (W // 2 - 100, 405, 200, 44),
         text=str(config.PORT), placeholder="端口",
         max_len=5, numeric_only=True,
     )
     max_players = config.MIN_PLAYERS
     teams_on = False
+    team_count = 2
     map_index = 0
-    btn_cnt_minus = Button((W // 2 - 60, 143, 44, 44), "－", color=(100, 110, 130))
-    btn_cnt_plus = Button((W // 2 + 16, 143, 44, 44), "＋", color=(100, 110, 130))
-    btn_team = Button((W // 2 - 100, 205, 200, 40), "分队对战：关", color=(90, 100, 150))
-    btn_map_prev = Button((W // 2 - 60, 258, 44, 44), "＜", color=(100, 110, 130))
-    btn_map_next = Button((W // 2 + 16, 258, 44, 44), "＞", color=(100, 110, 130))
-    btn_start_host = Button((W // 2 - 100, 390, 200, 50), "开始监听", color=(70, 160, 110))
-    btn_back_host = Button((W // 2 - 100, 455, 200, 44), "返回", color=(100, 110, 130))
+    label_x = W // 2 - 220
+    btn_cnt_minus = Button((W // 2 - 100, 185, 44, 44), "－", color=(100, 110, 130))
+    btn_cnt_plus = Button((W // 2 + 56, 185, 44, 44), "＋", color=(100, 110, 130))
+    btn_team = Button((W // 2 - 100, 238, 200, 36), "分队对战：关", color=(90, 100, 150))
+    btn_tcnt_minus = Button((W // 2 - 100, 282, 44, 44), "－", color=(100, 110, 130))
+    btn_tcnt_plus = Button((W // 2 + 56, 282, 44, 44), "＋", color=(100, 110, 130))
+    btn_map_prev = Button((W // 2 - 100, 340, 44, 44), "＜", color=(100, 110, 130))
+    btn_map_next = Button((W // 2 + 56, 340, 44, 44), "＞", color=(100, 110, 130))
+    btn_start_host = Button((W // 2 - 100, 465, 200, 46), "开始监听", color=(70, 160, 110))
+    btn_back_host = Button((W // 2 - 100, 520, 200, 38), "返回", color=(100, 110, 130))
 
     ip_input = TextInput(
         (W // 2 - 120, 205, 240, 40),
@@ -368,12 +372,17 @@ def run_menu(screen, fonts, session=None):
                 port_input_host.handle(event)
                 if btn_cnt_minus.handle(event):
                     max_players = max(config.MIN_PLAYERS, max_players - 1)
+                    team_count = min(team_count, max_players)
                 elif btn_cnt_plus.handle(event):
                     max_players = min(config.MAX_PLAYERS, max_players + 1)
                 elif btn_team.handle(event):
                     teams_on = not teams_on
                     btn_team.text = "分队对战：开" if teams_on else "分队对战：关"
                     btn_team.color = (70, 140, 130) if teams_on else (90, 100, 150)
+                elif btn_tcnt_minus.handle(event) and teams_on:
+                    team_count = max(2, team_count - 1)
+                elif btn_tcnt_plus.handle(event) and teams_on:
+                    team_count = min(max_players, team_count + 1)
                 elif btn_map_prev.handle(event):
                     map_index = (map_index - 1) % len(config.MAPS)
                 elif btn_map_next.handle(event):
@@ -384,7 +393,7 @@ def run_menu(screen, fonts, session=None):
                         error_msg = "端口需为 1-65535 的整数"
                     else:
                         session["username"] = username_input.text.strip()
-                        return ("host", port, max_players, teams_on,
+                        return ("host", port, max_players, teams_on, team_count,
                                 config.MAPS[map_index],
                                 username_input.text.strip())
                 elif btn_back_host.handle(event):
@@ -443,23 +452,34 @@ def run_menu(screen, fonts, session=None):
             screen.blit(tip, tip.get_rect(center=(W // 2, H - 40)))
         elif state == "host":
             label = fonts["mid"].render("创建房间", True, (230, 235, 245))
-            screen.blit(label, label.get_rect(center=(W // 2, 110)))
+            screen.blit(label, label.get_rect(center=(W // 2, 162)))
             lbl = fonts["small"].render("房间人数", True, (180, 190, 215))
-            screen.blit(lbl, (W // 2 - 200, btn_cnt_minus.rect.y + 12))
+            screen.blit(lbl, (label_x, btn_cnt_minus.rect.y + 12))
             btn_cnt_minus.draw(screen, fonts["mid"])
             cnt = fonts["mid"].render(str(max_players), True, (230, 235, 245))
             screen.blit(cnt, cnt.get_rect(center=(W // 2, btn_cnt_minus.rect.centery)))
             btn_cnt_plus.draw(screen, fonts["mid"])
             btn_team.draw(screen, fonts["small"])
+            tlabel_col = (180, 190, 215) if teams_on else (90, 98, 120)
+            lbl = fonts["small"].render("队伍数量", True, tlabel_col)
+            screen.blit(lbl, (label_x, btn_tcnt_minus.rect.y + 12))
+            if teams_on:
+                btn_tcnt_minus.draw(screen, fonts["mid"])
+                tcnt = fonts["mid"].render(str(team_count), True, (230, 235, 245))
+                screen.blit(tcnt, tcnt.get_rect(center=(W // 2, btn_tcnt_minus.rect.centery)))
+                btn_tcnt_plus.draw(screen, fonts["mid"])
+            else:
+                dash = fonts["mid"].render("—", True, (100, 108, 130))
+                screen.blit(dash, dash.get_rect(center=(W // 2, btn_tcnt_minus.rect.centery)))
             lbl = fonts["small"].render("地图", True, (180, 190, 215))
-            screen.blit(lbl, (W // 2 - 200, btn_map_prev.rect.y + 12))
+            screen.blit(lbl, (label_x, btn_map_prev.rect.y + 12))
             btn_map_prev.draw(screen, fonts["mid"])
             map_name = arena.MAP_NAMES[config.MAPS[map_index]]
             mt = fonts["mid"].render(map_name, True, (230, 235, 245))
             screen.blit(mt, mt.get_rect(center=(W // 2, btn_map_prev.rect.centery)))
             btn_map_next.draw(screen, fonts["mid"])
             lbl = fonts["small"].render("监听端口", True, (180, 190, 215))
-            screen.blit(lbl, (port_input_host.rect.x, port_input_host.rect.y - 22))
+            screen.blit(lbl, (port_input_host.rect.x, port_input_host.rect.y - 20))
             port_input_host.draw(screen, fonts["mid"])
             btn_start_host.draw(screen, fonts["mid"])
             btn_back_host.draw(screen, fonts["small"])
@@ -577,7 +597,8 @@ def _wait_for_players(srv, screen, fonts, port, max_players, conns):
         clock.tick(60)
 
 
-def _run_host_match(conns, screen, fonts, max_players, teams, map_name, host_name):
+def _run_host_match(conns, screen, fonts, max_players, teams, num_teams,
+                    map_name, host_name):
     """
     conns: [{"pid": int, "conn": Connection, "name": str}]（同一批连接可连续多局）
     返回：
@@ -598,7 +619,8 @@ def _run_host_match(conns, screen, fonts, max_players, teams, map_name, host_nam
 
     def new_game():
         return Game(config.WIDTH, config.HEIGHT, normal, special, max_players,
-                    teams=teams, map_name=map_name, names=make_names())
+                    teams=teams, num_teams=num_teams, map_name=map_name,
+                    names=make_names())
 
     eliminated = set()
     game = new_game()
@@ -678,7 +700,7 @@ def _run_host_match(conns, screen, fonts, max_players, teams, map_name, host_nam
         pygame.display.flip()
 
 
-def run_host_session(screen, fonts, port, max_players, teams=False,
+def run_host_session(screen, fonts, port, max_players, teams=False, num_teams=2,
                      map_name="rect", username=""):
     """主机会话。返回 True = 回菜单；False = 退出程序。"""
     try:
@@ -707,7 +729,7 @@ def run_host_session(screen, fonts, port, max_players, teams=False,
                 return True
 
             result = _run_host_match(conns, screen, fonts, max_players,
-                                     teams, map_name, username)
+                                     teams, num_teams, map_name, username)
             close_all(conns)
             if result == "quit":
                 return False
@@ -804,8 +826,9 @@ def main():
             kind = result[0]
             if kind == "host":
                 if not run_host_session(screen, fonts, result[1], result[2],
-                                        teams=result[3], map_name=result[4],
-                                        username=result[5]):
+                                        teams=result[3], num_teams=result[4],
+                                        map_name=result[5],
+                                        username=result[6]):
                     break
             elif kind == "join":
                 if not run_client_session(screen, fonts, result[1], result[2],

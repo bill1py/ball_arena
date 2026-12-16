@@ -77,15 +77,26 @@ class Player:
             self.alive = False
 
 
+def assign_teams(num_players, num_teams):
+    """按人数平均分配队伍，余下不足平均的部分归入靠前的队伍（人数差至多 1）。"""
+    k = max(1, min(int(num_teams), num_players))
+    base, rem = divmod(num_players, k)
+    result = []
+    for t in range(k):
+        result.extend([t] * (base + (1 if t < rem else 0)))
+    return result
+
+
 class Game:
     def __init__(self, width, height, normal_mod, special_mod, num_players=2,
-                 teams=False, map_name="rect", names=None):
+                 teams=False, num_teams=2, map_name="rect", names=None):
         self.w = width
         self.h = height
         self.normal_mod = normal_mod
         self.special_mod = special_mod
         self.num_players = num_players
         self.teams = teams
+        self.num_teams = max(1, min(int(num_teams), num_players)) if teams else 0
         self.map = map_name if map_name in arena.MAPS else "rect"
         self.arena = arena.make_arena(self.map, width, height)
 
@@ -96,10 +107,11 @@ class Game:
 
         points = arena.spawn_points(self.arena, num_players, config.BALL_RADIUS)
         cx, cy = arena.center(self.arena)
+        team_of = assign_teams(num_players, self.num_teams) if teams else [None] * num_players
         self.players = []
         for i, (x, y) in enumerate(points):
             p = Player(i, x, y, math.atan2(cy - y, cx - x))
-            p.team = (i % 2) if teams else None
+            p.team = team_of[i]
             # 默认瞄准方向：指向场地中心（准备阶段还没动鼠标时的兜底）
             p.mouse = (cx, cy)
             self.players.append(p)

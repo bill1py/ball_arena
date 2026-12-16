@@ -18,6 +18,27 @@ PLAYER_COLORS = [
 BG = (13, 15, 22)
 BORDER = (55, 65, 95)
 
+
+def _team_color(team):
+    return config.TEAM_COLORS[team % len(config.TEAM_COLORS)]
+
+
+def _team_name(team):
+    return config.TEAM_NAMES[team % len(config.TEAM_NAMES)]
+
+
+def _highlight(color, amount=0.45):
+    return tuple(min(255, int(c + (255 - c) * amount)) for c in color)
+
+
+def _player_color(i, p, teams_on, my_id):
+    if teams_on:
+        base = _team_color(p.get("team", 0))
+        if i == my_id:
+            return _highlight(base)
+        return base
+    return PLAYER_COLORS[i % len(PLAYER_COLORS)]
+
 _aim_layer = None
 
 
@@ -171,7 +192,7 @@ def draw_state(surf, state, fonts, my_id=0):
         for i, p in enumerate(state["players"]):
             if not p["alive"] or i != my_id:
                 continue
-            _draw_aim_line(surf, p, PLAYER_COLORS[i % len(PLAYER_COLORS)], arena_desc)
+            _draw_aim_line(surf, p, _player_color(i, p, teams_on, my_id), arena_desc)
 
     # ---- 投射物：自己/队友蓝色，敌人红色 ----
     for pr in state.get("projectiles", []):
@@ -205,15 +226,18 @@ def draw_state(surf, state, fonts, my_id=0):
     for i, p in enumerate(players):
         if not p["alive"]:
             continue
-        col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
+        col = _player_color(i, p, teams_on, my_id)
         x, y, r = p["x"], p["y"], p["r"]
+        is_self = i == my_id
 
+        glow_alpha = 95 if (teams_on and is_self) else 60
         glow = pygame.Surface((int(r * 4), int(r * 4)), pygame.SRCALPHA)
-        pygame.draw.circle(glow, (*col, 60), (int(r * 2), int(r * 2)), int(r * 2))
+        pygame.draw.circle(glow, (*col, glow_alpha), (int(r * 2), int(r * 2)), int(r * 2))
         surf.blit(glow, (int(x - r * 2), int(y - r * 2)))
 
         pygame.draw.circle(surf, col, (int(x), int(y)), int(r))
-        pygame.draw.circle(surf, (255, 255, 255), (int(x), int(y)), int(r), 2)
+        pygame.draw.circle(surf, (255, 255, 255), (int(x), int(y)), int(r),
+                           3 if (teams_on and is_self) else 2)
 
         if many:
             num = fonts["small"].render(str(i + 1), True, (20, 24, 34))
@@ -274,8 +298,7 @@ def draw_state(surf, state, fonts, my_id=0):
             name = players[w].get("name") or f"玩家 {w + 1}"
             if teams_on:
                 team = players[w].get("team", 0)
-                team_names = config.TEAM_NAMES
-                text = f"{team_names[team % len(team_names)]}获胜！"
+                text = f"{_team_name(team)}获胜！"
             else:
                 text = f"{name} 获胜！"
         else:
@@ -309,7 +332,7 @@ def draw_state(surf, state, fonts, my_id=0):
                          (col_x[3] + 40, y - 2), 1)
 
         for rank, (i, p) in enumerate(ranked, start=1):
-            col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
+            col = _player_color(i, p, teams_on, -1)
             is_winner = False
             if w >= 0:
                 if teams_on:
@@ -328,9 +351,8 @@ def draw_state(surf, state, fonts, my_id=0):
             nm = p.get("name") or f"玩家{i + 1}"
             if teams_on:
                 team = p.get("team", -1)
-                team_names = config.TEAM_NAMES
-                if 0 <= team < len(team_names):
-                    nm = f"{nm}（{team_names[team]}）"
+                if 0 <= team:
+                    nm = f"{nm}（{_team_name(team)}）"
             nt = fonts["small"].render(nm, True, col)
             surf.blit(nt, (col_x[1], y + 1))
 
@@ -364,18 +386,18 @@ def _draw_hud(surf, state, fonts, my_id):
 
     i = my_id
     p = state["players"][i]
-    col = PLAYER_COLORS[i % len(PLAYER_COLORS)]
+    teams_on = bool(state.get("teams"))
+    col = _player_color(i, p, teams_on, i)
     bw = 260
     bx = 24 if i == 0 else W - 24 - bw
     by = 24
 
     # 用户名（分队模式下附带队伍名）
     name = p.get("name") or f"玩家 {i + 1}"
-    if state.get("teams"):
+    if teams_on:
         team = p.get("team", -1)
-        team_names = config.TEAM_NAMES
-        if 0 <= team < len(team_names):
-            name = f"{name}（{team_names[team]}）"
+        if 0 <= team:
+            name = f"{name}（{_team_name(team)}）"
     nt = fonts["small"].render(name, True, col)
     surf.blit(nt, (bx, by - 22))
 
